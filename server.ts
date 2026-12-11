@@ -61,12 +61,8 @@ function getKeyStatus() {
     invalidAt: keyInvalidAt,
     invalidDetail: keyInvalidDetail,
     // A new key is needed when the key is gone, rejected, or out of tokens.
-    canChangeKey: !configured || keyExhausted || keyInvalid,
+    keyBroken: !configured || keyExhausted || keyInvalid,
   };
-}
-
-function isKeyChangeAllowed(): boolean {
-  return !getActiveApiKey() || keyExhausted || keyInvalid;
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -553,19 +549,10 @@ Provide a concise rating ("Strong", "Developing", or "Needs Improvement") and 1-
     res.json(getKeyStatus());
   });
 
-  // Admin: replace the API key. Only allowed when the current key is used up.
+  // Admin: replace the API key. The admin can replace the key at any time.
   app.post('/api/admin/api-key', async (req, res) => {
     try {
       const newKey = String(req.body?.apiKey ?? '').trim();
-
-      if (!isKeyChangeAllowed()) {
-        return res.status(409).json({
-          error:
-            'The current API key still works and has tokens. Key entry opens only when the current key has no tokens, is not valid, or is missing.',
-          code: 'KEY_STILL_OK',
-          ...getKeyStatus(),
-        });
-      }
 
       if (newKey.length < 20) {
         return res.status(400).json({ error: 'That API key looks too short. Check the key and try again.' });

@@ -10,7 +10,7 @@ export type KeyStatus = {
   invalid: boolean;
   invalidAt: string | null;
   invalidDetail: string | null;
-  canChangeKey: boolean;
+  keyBroken: boolean;
 };
 
 type AdminKeyModalProps = {
@@ -40,8 +40,7 @@ export function AdminKeyModal({
 
   if (!isOpen) return null;
 
-  const canChangeKey = Boolean(status?.canChangeKey);
-  const keyBroken = Boolean(status && (!status.configured || status.exhausted || status.invalid));
+  const keyBroken = Boolean(status?.keyBroken);
 
   return (
     <div
@@ -145,7 +144,7 @@ export function AdminKeyModal({
           className="mt-5"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!canChangeKey || isSaving) return;
+            if (isSaving) return;
             onSubmitKey(keyInput.trim());
           }}
         >
@@ -159,17 +158,14 @@ export function AdminKeyModal({
             spellCheck={false}
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}
-            disabled={!canChangeKey || isSaving}
-            placeholder={
-              canChangeKey ? 'Paste the new Gemini API key' : 'Locked until the current key is used up'
-            }
+            disabled={isSaving}
+            placeholder="Paste the new Gemini API key"
             className="mt-2 w-full rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
 
-          {!canChangeKey && !isLoadingStatus && (
+          {status && !keyBroken && !isLoadingStatus && (
             <p className="mt-2 text-[11px] text-slate-400">
-              The current key works and has tokens left. The input opens when the key has no tokens, is not
-              valid, or is missing.
+              A working key is already set. A new key replaces it after one small test request.
             </p>
           )}
 
@@ -178,7 +174,7 @@ export function AdminKeyModal({
 
           <button
             type="submit"
-            disabled={!canChangeKey || isSaving || keyInput.trim().length === 0}
+            disabled={isSaving || keyInput.trim().length === 0}
             className="mt-4 w-full rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {isSaving ? 'Testing key…' : 'Save key'}
