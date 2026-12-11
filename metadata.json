@@ -1,0 +1,6 @@
+{
+  "name": "TUMO Mumbai — Superhero Dispatch",
+  "description": "An interactive Generative AI educational experience by TUMO Mumbai where participants supervise, debug, and upgrade an AI superhero dispatch agent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
