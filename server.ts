@@ -24,10 +24,132 @@ const __dirname = path.dirname(__filename);
 
 const VALID_HERO_IDS = new Set<HeroId>(['titan', 'aqua', 'terra', 'circuit', 'velocity', 'pulse']);
 
+// ---------------------------------------------------------------------------
+// API key state (admin key rotation)
+// The server never sends the key itself to the browser, only a masked preview.
+// ---------------------------------------------------------------------------
+
+let adminApiKey: string | null = null;
+let keyExhausted = false;
+let keyExhaustedAt: string | null = null;
+let keyExhaustedDetail: string | null = null;
+let keyInvalid = false;
+let keyInvalidAt: string | null = null;
+let keyInvalidDetail: string | null = null;
+
+function getActiveApiKey(): string | null {
+  return adminApiKey ?? process.env.GEMINI_API_KEY ?? null;
+}
+
+function maskKey(key: string | null): string | null {
+  if (!key) return null;
+  if (key.length <= 8) return '••••';
+  return `${key.slice(0, 4)}••••${key.slice(-4)}`;
+}
+
+function getKeyStatus() {
+  const activeKey = getActiveApiKey();
+  const configured = Boolean(activeKey);
+  return {
+    configured,
+    source: adminApiKey ? 'admin' : 'environment',
+    maskedKey: maskKey(activeKey),
+    exhausted: keyExhausted,
+    exhaustedAt: keyExhaustedAt,
+    detail: keyExhaustedDetail,
+    invalid: keyInvalid,
+    invalidAt: keyInvalidAt,
+    invalidDetail: keyInvalidDetail,
+    // A new key is needed when the key is gone, rejected, or out of tokens.
+    canChangeKey: !configured || keyExhausted || keyInvalid,
+  };
+}
+
+function isKeyChangeAllowed(): boolean {
+  return !getActiveApiKey() || keyExhausted || keyInvalid;
+}
+
+function isQuotaError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /RESOURCE_EXHAUSTED|\b429\b|quota|rate limit|billing|credit/i.test(message);
+}
+
+function isAuthError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /API_KEY_INVALID|API key not valid|invalid api key|api key expired|API key expired|UNAUTHENTICATED|\b401\b/i.test(
+    message
+  );
+}
+
+// Google sends a long JSON error. Keep a short, readable sentence for the panel.
+function shortDetail(raw: string): string {
+  const match = raw.match(/"message"\s*:\s*"([^"]{1,300})"/);
+  const text = (match ? match[1] : raw).trim();
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+}
+
+function markKeyExhausted(detail: string) {
+  keyExhausted = true;
+  keyExhaustedAt = new Date().toISOString();
+  keyExhaustedDetail = shortDetail(detail);
+}
+
+function markKeyInvalid(detail: string) {
+  keyInvalid = true;
+  keyInvalidAt = new Date().toISOString();
+  keyInvalidDetail = shortDetail(detail);
+}
+
+function clearKeyProblems() {
+  keyExhausted = false;
+  keyExhaustedAt = null;
+  keyExhaustedDetail = null;
+  keyInvalid = false;
+  keyInvalidAt = null;
+  keyInvalidDetail = null;
+}
+
+const KEY_EXHAUSTED_MESSAGE =
+  'The current API key has no tokens left. Open Admin in the top bar and enter a new API key.';
+
+const KEY_INVALID_MESSAGE =
+  'The current API key is not valid. Open Admin in the top bar and enter a valid API key.';
+
+const KEY_MISSING_MESSAGE =
+  'No API key is set. Open Admin in the top bar and enter an API key.';
+
+function respondWithError(res: express.Response, err: unknown, fallback: string) {
+  const message = err instanceof Error ? err.message : fallback;
+  if (!getActiveApiKey()) {
+    return res.status(503).json({
+      error: KEY_MISSING_MESSAGE,
+      code: 'KEY_MISSING',
+      detail: message,
+    });
+  }
+  if (isQuotaError(err)) {
+    markKeyExhausted(message);
+    return res.status(429).json({
+      error: KEY_EXHAUSTED_MESSAGE,
+      code: 'KEY_EXHAUSTED',
+      detail: message,
+    });
+  }
+  if (isAuthError(err)) {
+    markKeyInvalid(message);
+    return res.status(401).json({
+      error: KEY_INVALID_MESSAGE,
+      code: 'KEY_INVALID',
+      detail: message,
+    });
+  }
+  return res.status(500).json({ error: message });
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getActiveApiKey();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in environment secrets.');
+    throw new Error('No API key is configured. Ask the admin to add one.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -123,7 +245,7 @@ async function startServer() {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to analyze system prompt.';
       console.error('Error in /api/analyze-prompt:', message);
-      return res.status(500).json({ error: message });
+      return respondWithError(res, err, 'Failed to analyze system prompt.');
     }
   });
 
@@ -330,7 +452,7 @@ TASK:
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to dispatch superhero.';
       console.error('Error in /api/dispatch:', message);
-      return res.status(500).json({ error: message });
+      return respondWithError(res, err, 'Failed to dispatch superhero.');
     }
   });
 
@@ -422,6 +544,66 @@ Provide a concise rating ("Strong", "Developing", or "Needs Improvement") and 1-
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to generate final evaluation.';
       console.error('Error in /api/evaluate:', message);
+      return respondWithError(res, err, 'Failed to generate final evaluation.');
+    }
+  });
+
+  // Admin: read the state of the active API key
+  app.get('/api/admin/key-status', (_req, res) => {
+    res.json(getKeyStatus());
+  });
+
+  // Admin: replace the API key. Only allowed when the current key is used up.
+  app.post('/api/admin/api-key', async (req, res) => {
+    try {
+      const newKey = String(req.body?.apiKey ?? '').trim();
+
+      if (!isKeyChangeAllowed()) {
+        return res.status(409).json({
+          error:
+            'The current API key still works and has tokens. Key entry opens only when the current key has no tokens, is not valid, or is missing.',
+          code: 'KEY_STILL_OK',
+          ...getKeyStatus(),
+        });
+      }
+
+      if (newKey.length < 20) {
+        return res.status(400).json({ error: 'That API key looks too short. Check the key and try again.' });
+      }
+
+      // Test the new key with one small request before we use it.
+      const testClient = new GoogleGenAI({
+        apiKey: newKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      try {
+        await testClient.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: 'Reply with the single word: OK',
+        });
+      } catch (testErr: unknown) {
+        const testMessage = testErr instanceof Error ? testErr.message : 'The new API key did not work.';
+        if (isQuotaError(testErr)) {
+          return res.status(400).json({
+            error: 'This key has no tokens left either. Enter a different API key.',
+            code: 'NEW_KEY_EXHAUSTED',
+            detail: testMessage,
+          });
+        }
+        return res.status(400).json({
+          error: 'The new API key failed a test request. Check the key and try again.',
+          code: 'NEW_KEY_INVALID',
+          detail: testMessage,
+        });
+      }
+
+      adminApiKey = newKey;
+      clearKeyProblems();
+      console.log('Admin replaced the Gemini API key.');
+      return res.json(getKeyStatus());
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to save the API key.';
+      console.error('Error in /api/admin/api-key:', message);
       return res.status(500).json({ error: message });
     }
   });

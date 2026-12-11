@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BIAS_HINTS,
   INCOMPLETE_SUCCESS_HINTS,
@@ -17,6 +17,7 @@ import {
   type EvaluationPayload,
 } from './components/EvaluationAndReflectionView';
 import { CertificateView } from './components/CertificateView';
+import { AdminKeyModal, type KeyStatus } from './components/AdminKeyModal';
 import { playAchievementCue, playDispatchCue } from './utils/soundFx';
 
 type GameStage =
@@ -62,6 +63,70 @@ export default function App() {
   const [evaluationData, setEvaluationData] = useState<EvaluationPayload | null>(null);
   const [isLoadingEval, setIsLoadingEval] = useState(false);
   const [evalError, setEvalError] = useState<string | null>(null);
+
+  // Admin API key state
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
+  const [isLoadingKeyStatus, setIsLoadingKeyStatus] = useState(false);
+  const [isSavingKey, setIsSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyNotice, setKeyNotice] = useState<string | null>(null);
+
+  const keyNeedsAttention = Boolean(
+    keyStatus && (!keyStatus.configured || keyStatus.exhausted || keyStatus.invalid)
+  );
+
+  const refreshKeyStatus = async () => {
+    setIsLoadingKeyStatus(true);
+    try {
+      const response = await fetch('/api/admin/key-status');
+      if (!response.ok) return;
+      setKeyStatus((await response.json()) as KeyStatus);
+    } catch {
+      // Ignore: the status stays as it was.
+    } finally {
+      setIsLoadingKeyStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshKeyStatus();
+    const timer = window.setInterval(() => {
+      void refreshKeyStatus();
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleOpenAdmin = () => {
+    setKeyError(null);
+    setKeyNotice(null);
+    setAdminOpen(true);
+    void refreshKeyStatus();
+  };
+
+  const handleSaveAdminKey = async (apiKey: string) => {
+    setIsSavingKey(true);
+    setKeyError(null);
+    setKeyNotice(null);
+    try {
+      const response = await fetch('/api/admin/api-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to save the API key.');
+      }
+      setKeyStatus(data as KeyStatus);
+      setKeyNotice('New API key saved. AI calls work again.');
+    } catch (err: unknown) {
+      setKeyError(err instanceof Error ? err.message : 'Failed to save the API key.');
+      void refreshKeyStatus();
+    } finally {
+      setIsSavingKey(false);
+    }
+  };
 
   // Derived completion conditions (Section 14)
   const testedOriginalTwoDistinct =
@@ -139,6 +204,7 @@ export default function App() {
       }
     } catch (err: unknown) {
       setDispatchError(err instanceof Error ? err.message : 'Unable to complete dispatch.');
+      void refreshKeyStatus();
     } finally {
       setIsDispatching(false);
     }
@@ -181,6 +247,7 @@ export default function App() {
       }
     } catch (err: unknown) {
       setDispatchError(err instanceof Error ? err.message : 'Unable to confirm dispatch.');
+      void refreshKeyStatus();
     } finally {
       setIsDispatching(false);
     }
@@ -229,6 +296,7 @@ export default function App() {
       return true;
     } catch (err: unknown) {
       setSavePromptError(err instanceof Error ? err.message : 'Failed to save instructions.');
+      void refreshKeyStatus();
       return false;
     } finally {
       setIsSavingPrompt(false);
@@ -279,6 +347,7 @@ export default function App() {
       setEvaluationData(data as EvaluationPayload);
     } catch (err: unknown) {
       setEvalError(err instanceof Error ? err.message : 'Could not load evaluation summary.');
+      void refreshKeyStatus();
     } finally {
       setIsLoadingEval(false);
     }
@@ -378,8 +447,32 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: Single primary action */}
-          <div className="shrink-0">
+          {/* Zone 3: Admin key entry + single primary action */}
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenAdmin}
+              title={
+                keyStatus?.exhausted
+                  ? 'The current API key has no tokens left. Enter a new key.'
+                  : keyStatus?.invalid
+                    ? 'The current API key is not valid. Enter a new key.'
+                    : keyStatus && !keyStatus.configured
+                      ? 'No API key is set. Enter one here.'
+                      : 'Admin API key settings'
+              }
+              className={`relative rounded-lg border px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                keyNeedsAttention
+                  ? 'border-amber-400 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
+                  : 'border-slate-700 bg-[#101A2E] text-slate-300 hover:border-amber-400 hover:text-white'
+              }`}
+            >
+              Admin
+              {keyNeedsAttention && (
+                <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-400" />
+              )}
+            </button>
+
             {!gameStarted ? (
               <button
                 type="button"
@@ -486,6 +579,19 @@ export default function App() {
           <CertificateView onRestartGame={handleRestartGame} />
         )}
       </main>
+
+      <AdminKeyModal
+        key={adminOpen ? 'open' : 'closed'}
+        isOpen={adminOpen}
+        status={keyStatus}
+        isLoadingStatus={isLoadingKeyStatus}
+        isSaving={isSavingKey}
+        error={keyError}
+        notice={keyNotice}
+        onClose={() => setAdminOpen(false)}
+        onRefreshStatus={() => void refreshKeyStatus()}
+        onSubmitKey={(apiKey) => void handleSaveAdminKey(apiKey)}
+      />
     </div>
   );
 }
