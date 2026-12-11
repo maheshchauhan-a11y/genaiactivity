@@ -41,6 +41,8 @@ export function AdminKeyModal({
   if (!isOpen) return null;
 
   const keyBroken = Boolean(status?.keyBroken);
+  // No status and no loading means the browser could not reach the API at all.
+  const apiMissing = !status && !isLoadingStatus;
 
   return (
     <div
@@ -79,7 +81,7 @@ export function AdminKeyModal({
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Current key</span>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                keyBroken
+                keyBroken || apiMissing
                   ? 'bg-red-500/15 text-red-300'
                   : status?.configured
                     ? 'bg-emerald-500/15 text-emerald-300'
@@ -88,7 +90,9 @@ export function AdminKeyModal({
             >
               {isLoadingStatus
                 ? 'Checking…'
-                : status?.exhausted
+                : apiMissing
+                  ? 'API not reachable'
+                  : status?.exhausted
                   ? 'Tokens used up'
                   : status?.invalid
                     ? 'Key not valid'
@@ -126,6 +130,13 @@ export function AdminKeyModal({
           {(status?.exhausted || status?.invalid) && (status.detail || status.invalidDetail) && (
             <p className="mt-3 break-words rounded-lg bg-red-500/10 p-2 text-[11px] text-red-200">
               {status.exhausted ? status.detail : status.invalidDetail}
+            </p>
+          )}
+
+          {apiMissing && (
+            <p className="mt-3 rounded-lg bg-red-500/10 p-2 text-[11px] text-red-200">
+              The site server did not answer. The API may not be deployed. Ask the site owner to check
+              the Vercel deployment.
             </p>
           )}
 

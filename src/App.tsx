@@ -19,6 +19,7 @@ import {
 import { CertificateView } from './components/CertificateView';
 import { AdminKeyModal, type KeyStatus } from './components/AdminKeyModal';
 import { playAchievementCue, playDispatchCue } from './utils/soundFx';
+import { apiGet, apiPost } from './utils/apiClient';
 
 type GameStage =
   | 'WELCOME'
@@ -79,9 +80,8 @@ export default function App() {
   const refreshKeyStatus = async () => {
     setIsLoadingKeyStatus(true);
     try {
-      const response = await fetch('/api/admin/key-status');
-      if (!response.ok) return;
-      setKeyStatus((await response.json()) as KeyStatus);
+      const data = await apiGet<KeyStatus>('/api/admin/key-status');
+      setKeyStatus(data);
     } catch {
       // Ignore: the status stays as it was.
     } finally {
@@ -109,16 +109,8 @@ export default function App() {
     setKeyError(null);
     setKeyNotice(null);
     try {
-      const response = await fetch('/api/admin/api-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to save the API key.');
-      }
-      setKeyStatus(data as KeyStatus);
+      const data = await apiPost<KeyStatus>('/api/admin/api-key', { apiKey });
+      setKeyStatus(data);
       setKeyNotice('New API key saved. AI calls work again.');
     } catch (err: unknown) {
       setKeyError(err instanceof Error ? err.message : 'Failed to save the API key.');
@@ -163,21 +155,13 @@ export default function App() {
     setPendingPrompt(null);
 
     try {
-      const response = await fetch('/api/dispatch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          missionId,
-          systemPrompt,
-          agentVersion,
-          teamUnlocked,
-          interactionMode,
-        }),
+      const data = await apiPost<any>('/api/dispatch', {
+        missionId,
+        systemPrompt,
+        agentVersion,
+        teamUnlocked,
+        interactionMode,
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Dispatch request failed.');
-      }
 
       if (data.status === 'needs_selection') {
         setHumanOversightUsed(true);
@@ -220,24 +204,16 @@ export default function App() {
     setDispatchError(null);
 
     try {
-      const response = await fetch('/api/dispatch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          missionId,
-          systemPrompt,
-          agentVersion,
-          teamUnlocked,
-          interactionMode,
-          humanSelectedHeroes: heroes,
-          humanApproved,
-          proposedReasoning: reasoning,
-        }),
+      const data = await apiPost<any>('/api/dispatch', {
+        missionId,
+        systemPrompt,
+        agentVersion,
+        teamUnlocked,
+        interactionMode,
+        humanSelectedHeroes: heroes,
+        humanApproved,
+        proposedReasoning: reasoning,
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Dispatch confirmation failed.');
-      }
       if (data.status === 'dispatched' && data.entry) {
         const entry = data.entry as DispatchHistoryEntry;
         setPendingPrompt(null);
@@ -270,17 +246,9 @@ export default function App() {
     setSavePromptError(null);
 
     try {
-      const response = await fetch('/api/analyze-prompt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemPrompt: trimmed }),
+      const analysis = await apiPost<PromptAnalysisResult>('/api/analyze-prompt', {
+        systemPrompt: trimmed,
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to save instructions.');
-      }
-
-      const analysis = data as PromptAnalysisResult;
       setPreviousPrompt(systemPrompt);
       setSystemPrompt(trimmed);
       setAgentVersion((v) => v + 1);
@@ -328,23 +296,15 @@ export default function App() {
     setEvalError(null);
 
     try {
-      const response = await fetch('/api/evaluate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          originalPrompt: INITIAL_SYSTEM_PROMPT,
-          finalPrompt: systemPrompt,
-          versionsCount: agentVersion,
-          history: [...history].reverse(),
-          teamUnlocked,
-          humanOversightUsed,
-        }),
+      const data = await apiPost<EvaluationPayload>('/api/evaluate', {
+        originalPrompt: INITIAL_SYSTEM_PROMPT,
+        finalPrompt: systemPrompt,
+        versionsCount: agentVersion,
+        history: [...history].reverse(),
+        teamUnlocked,
+        humanOversightUsed,
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to evaluate performance.');
-      }
-      setEvaluationData(data as EvaluationPayload);
+      setEvaluationData(data);
     } catch (err: unknown) {
       setEvalError(err instanceof Error ? err.message : 'Could not load evaluation summary.');
       void refreshKeyStatus();
